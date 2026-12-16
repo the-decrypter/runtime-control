@@ -1,0 +1,109 @@
+name: Bridge Runtime Control 3.3.0 to Savestate
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/savestate-legacy-upgrade.yml']
+
+permissions:
+  contents: write
+
+concurrency: runtime-control-legacy-upgrade
+
+jobs:
+  publish:
+    if: github.repository == 'the-decrypter/runtime-control' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Sign Savestate with the legacy key and update appcast.xml
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LEGACY_WINSPARKLE_PRIVATE_KEY: ${{ secrets.LEGACY_WINSPARKLE_PRIVATE_KEY || secrets.WINSPARKLE_PRIVATE_KEY || secrets.WINSPARKLE_SIGNING_KEY || secrets.WINSPARKLE_EDDSA_PRIVATE_KEY || secrets.SPARKLE_PRIVATE_KEY || secrets.EDDSA_PRIVATE_KEY || secrets.RUNTIME_CONTROL_SIGNING_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ([string]::IsNullOrWhiteSpace($env:LEGACY_WINSPARKLE_PRIVATE_KEY)) {
+            throw 'The original WinSparkle private key is unavailable. Configure LEGACY_WINSPARKLE_PRIVATE_KEY in this repository with the contents of the original key file.'
+          }
+
+          $publicKey = 'E4M1EhrtynQu9z59KDvzun7d1sGZ9oNLstuRbuop7vU='
+          $release = 'https://github.com/the-decrypter/gta6-saveswap/releases/tag/v4.0.0'
+          $download = 'https://github.com/the-decrypter/gta6-saveswap/releases/download/v4.0.0/Runtime-Control-Savestate-4.0.0-win-x64.exe'
+          $work = Join-Path $env:RUNNER_TEMP 'savestate-legacy-upgrade'
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          $installer = Join-Path $work 'savestate.exe'
+          $zip = Join-Path $work 'winsparkle.zip'
+          Invoke-WebRequest -Uri $download -OutFile $installer
+          if ((Get-FileHash -LiteralPath $installer).Hash -ne 'AD6F78A55959ADBF705EBECE6D97EBE28F978EFE219527499DC50A819D596736') {
+            throw 'The downloaded Savestate installer does not match the published release checksum.'
+          }
+          Invoke-WebRequest -Uri 'https://github.com/vslavik/winsparkle/releases/download/v0.9.4/WinSparkle-0.9.4.zip' -OutFile $zip
+          if ((Get-FileHash -LiteralPath $zip).Hash -ne '6037DF37FC263BD1650A1C4949681A9D40FFE991D01F35892A406CB5D103C976') {
+            throw 'The WinSparkle tool download failed its checksum.'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $work
+          $tool = Join-Path $work 'WinSparkle-0.9.4/bin/winsparkle-tool.exe'
+          $privateFile = Join-Path $work 'private.key'
+          try {
+            [IO.File]::WriteAllText($privateFile, $env:LEGACY_WINSPARKLE_PRIVATE_KEY.Trim())
+            Remove-Item Env:LEGACY_WINSPARKLE_PRIVATE_KEY
+            $signature = (& $tool sign --private-key-file $privateFile $installer | Out-String).Trim()
+            if ($signature -notmatch '^[A-Za-z0-9+/]{86}==$') {
+              throw 'WinSparkle did not return an EdDSA signature.'
+            }
+            & $tool verify --public-key $publicKey --signature $signature $installer
+          } finally {
+            if (Test-Path -LiteralPath $privateFile) { Remove-Item -LiteralPath $privateFile -Force }
+          }
+
+          $file = gh api 'repos/the-decrypter/runtime-control/contents/appcast.xml?ref=main' | ConvertFrom-Json
+          $xmlText = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($file.content))
+          $doc = [xml]$xmlText
+          $channel = $doc.rss.channel
+          $namespace = 'http://www.andymatuschak.org/xml-namespaces/sparkle'
+          $latest = @($channel.SelectNodes('item/enclosure') | ForEach-Object { [version]$_.GetAttribute('version', $namespace) } | Sort-Object -Descending)[0]
+          if ($latest -ge [version]'4.0.0') {
+            Write-Output 'The appcast already offers Savestate or a newer version.'
+            exit 0
+          }
+          $item = $doc.CreateElement('item')
+          $title = $doc.CreateElement('title')
+          $title.InnerText = 'Runtime Control Savestate 4.0.0'
+          $link = $doc.CreateElement('link')
+          $link.InnerText = $release
+          $description = $doc.CreateElement('description')
+          $description.InnerText = 'Upgrade to Savestate 4.0.0. After upgrading, Savestate checks the gta6-saveswap repository for future updates.'
+          $minimum = $doc.CreateElement('sparkle', 'minimumSystemVersion', $namespace)
+          $minimum.InnerText = '10.0.19044'
+          $enclosure = $doc.CreateElement('enclosure')
+          $enclosure.SetAttribute('url', $download)
+          $enclosure.SetAttribute('length', [string](Get-Item -LiteralPath $installer).Length)
+          $enclosure.SetAttribute('type', 'application/octet-stream')
+          foreach ($property in @{ version='4.0.0'; edSignature=$signature; os='windows-x64' }.GetEnumerator()) {
+            $attribute = $doc.CreateAttribute('sparkle', $property.Key, $namespace)
+            $attribute.Value = $property.Value
+            [void]$enclosure.Attributes.Append($attribute)
+          }
+          foreach ($child in @($title, $link, $description, $minimum, $enclosure)) { [void]$item.AppendChild($child) }
+          [void]$channel.InsertBefore($item, $channel.SelectSingleNode('item'))
+          $appcast = Join-Path $work 'appcast.xml'
+          $doc.Save($appcast)
+          $request = Join-Path $work 'update-appcast.json'
+          @{
+            message = 'Offer the signed Savestate 4.0.0 installer to legacy Runtime Control users'
+            branch = 'main'
+            sha = $file.sha
+            content = [Convert]::ToBase64String([IO.File]::ReadAllBytes($appcast))
+          } | ConvertTo-Json -Compress | Set-Content -LiteralPath $request -Encoding utf8
+          gh api --method PUT 'repos/the-decrypter/runtime-control/contents/appcast.xml' --input $request --jq .commit.html_url
+          $published = gh api 'repos/the-decrypter/runtime-control/contents/appcast.xml?ref=main' --jq .content | Out-String
+          $live = [xml][Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($published))
+          $active = $live.rss.channel.SelectSingleNode('item/enclosure')
+          if ($active.GetAttribute('version', $namespace) -ne '4.0.0' -or $active.GetAttribute('edSignature', $namespace) -ne $signature) {
+            throw 'The published appcast entry could not be verified.'
+          }
