@@ -3,6 +3,14 @@
   <channel>
     <title>Runtime Control stable releases</title>
     <item>
+      <title>Runtime Control Savestate 4.0.0</title>
+      <sparkle:version>4.0.0</sparkle:version>
+      <sparkle:shortVersionString>4.0.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>10.0</sparkle:minimumSystemVersion>
+      <link>https://github.com/the-decrypter/gta6-saveswap/releases/tag/v4.0.0</link>
+      <description>A new version is available. Open the release page, download the Windows x64 installer, and run it. Savestate checks the gta6-saveswap repository for future updates.</description>
+    </item>
+    <item>
       <title>Runtime Control 3.3.0 Pro</title>
       <enclosure url="https://github.com/the-decrypter/runtime-control/releases/download/v3.3.0/LARP-Control-Setup-x64.exe"
         sparkle:version="3.3.0" sparkle:edSignature="ADCkDf1ksVfPE2xhIg+pAH3NM9oT4v8NE0H+XKRWtTMD9f6aFuS2VbwaTCWW8ZbqCpMvj47GyWNR9vw7pkm5Bw==" length="22709256" type="application/octet-stream"/>
