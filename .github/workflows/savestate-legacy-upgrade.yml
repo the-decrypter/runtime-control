@@ -2,9 +2,6 @@ name: Bridge Runtime Control 3.3.0 to Savestate
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/savestate-legacy-upgrade.yml']
 
 permissions:
   contents: write
@@ -79,7 +76,7 @@ jobs:
           $description = $doc.CreateElement('description')
           $description.InnerText = 'Upgrade to Savestate 4.0.0. After upgrading, Savestate checks the gta6-saveswap repository for future updates.'
           $minimum = $doc.CreateElement('sparkle', 'minimumSystemVersion', $namespace)
-          $minimum.InnerText = '10.0.19044'
+          $minimum.InnerText = '10.0'
           $enclosure = $doc.CreateElement('enclosure')
           $enclosure.SetAttribute('url', $download)
           $enclosure.SetAttribute('length', [string](Get-Item -LiteralPath $installer).Length)
@@ -90,7 +87,14 @@ jobs:
             [void]$enclosure.Attributes.Append($attribute)
           }
           foreach ($child in @($title, $link, $description, $minimum, $enclosure)) { [void]$item.AppendChild($child) }
-          [void]$channel.InsertBefore($item, $channel.SelectSingleNode('item'))
+          $namespaces = [Xml.XmlNamespaceManager]::new($doc.NameTable)
+          $namespaces.AddNamespace('sparkle', $namespace)
+          $notice = $channel.SelectSingleNode('item[sparkle:version="4.0.0" and not(enclosure)]', $namespaces)
+          if ($notice) {
+            [void]$channel.ReplaceChild($item, $notice)
+          } else {
+            [void]$channel.InsertBefore($item, $channel.SelectSingleNode('item'))
+          }
           $appcast = Join-Path $work 'appcast.xml'
           $doc.Save($appcast)
           $request = Join-Path $work 'update-appcast.json'
